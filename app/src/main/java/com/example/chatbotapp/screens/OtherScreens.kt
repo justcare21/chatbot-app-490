@@ -3,35 +3,29 @@
 
 package com.example.chatbotapp.screens
 
-import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import coil.compose.rememberAsyncImagePainter
 import com.example.chatbotapp.auth.AuthService
 import com.example.chatbotapp.auth.UserProfile
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.storage.FirebaseStorage
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.tasks.await
+import com.google.firebase.auth.FirebaseAuth
+import androidx.lifecycle.viewmodel.compose.viewModel
+
 
 // --------------------------------------
 // MSU Course Data and CurriculumContent()
@@ -47,32 +41,40 @@ data class MSUCourse(
 )
 
 @Composable
-fun CurriculumContent(modifier: Modifier = Modifier, onLaunchBrowser: (String) -> Unit) {
+fun Modifier.CurriculumContent(
+    onLaunchBrowser: (String) -> Unit
+) {
+    val viewModel: CoursesViewModel = viewModel()
+    val uiState by viewModel.uiState.collectAsState()
+
     var selectedCategory by remember { mutableStateOf("All") }
     var searchQuery by remember { mutableStateOf("") }
     var expandedCourse by remember { mutableStateOf<String?>(null) }
+    var questionText by remember { mutableStateOf("") }
 
     val categories = listOf("All", "Math", "Core CS", "Advanced", "Electives", "Capstone")
 
-    val msuCourses = remember {
-        listOf(
-            MSUCourse("MATH 241", "Calculus I", 4, listOf("ENGR 101", "MATH 114", "MATH 141"), listOf("Fall", "Spring"), "Math"),
-            MSUCourse("COSC 111", "Intro to Computer Science I", 4, emptyList(), listOf("Fall", "Spring"), "Core CS")
-        )
+    // Load all courses on first composition
+    LaunchedEffect(Unit) {
+        viewModel.loadCourses()
     }
 
-    val filteredCourses = msuCourses.filter { course ->
+    val filteredCourses = uiState.courses.filter { course ->
         val matchesCategory = selectedCategory == "All" || course.category == selectedCategory
         val matchesSearch = searchQuery.isEmpty() ||
-                course.courseCode.contains(searchQuery, true) ||
-                course.courseName.contains(searchQuery, true)
+                course.courseCode.contains(searchQuery, ignoreCase = true) ||
+                course.courseName.contains(searchQuery, ignoreCase = true)
         matchesCategory && matchesSearch
     }
 
-    Column(modifier = modifier.fillMaxSize().padding(16.dp)) {
+    Column(modifier = fillMaxSize().padding(16.dp)) {
+        // Search field
         OutlinedTextField(
             value = searchQuery,
-            onValueChange = { searchQuery = it },
+            onValueChange = { new ->
+                searchQuery = new
+                // you can also call viewModel.searchCourses(new, if you prefer backend search)
+            },
             label = { Text("Search courses...") },
             leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
             modifier = Modifier.fillMaxWidth()
@@ -80,10 +82,17 @@ fun CurriculumContent(modifier: Modifier = Modifier, onLaunchBrowser: (String) -
 
         Spacer(Modifier.height(12.dp))
 
+        // Category chips
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(categories) { category ->
                 FilterChip(
-                    onClick = { selectedCategory = category },
+                    onClick = {
+                        selectedCategory = category
+                        // optional: reload / filter from backend by category
+                        viewModel.loadCourses(
+                            category = if (category == "All") null else category
+                        )
+                    },
                     label = { Text(category) },
                     selected = selectedCategory == category,
                     leadingIcon = if (selectedCategory == category) {
@@ -95,6 +104,7 @@ fun CurriculumContent(modifier: Modifier = Modifier, onLaunchBrowser: (String) -
 
         Spacer(Modifier.height(16.dp))
 
+        // Degreeworks Button
         Button(
             onClick = { onLaunchBrowser("https://morgan.edu/gateway") },
             modifier = Modifier.fillMaxWidth()
@@ -106,10 +116,225 @@ fun CurriculumContent(modifier: Modifier = Modifier, onLaunchBrowser: (String) -
 
         Spacer(Modifier.height(16.dp))
 
+        // Optional: question to backend /courses/query
+        OutlinedTextField(
+            value = questionText,
+            onValueChange = { questionText = it },
+            label = { Text("Ask about a course (e.g., prerequisites)") },
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Spacer(Modifier.height(8.dp))
+
+        Button(
+            onClick = {
+                if (questionText.isNotBlank()) {
+                    viewModel.askCourseQuestion(questionText)
+                }
+            },
+            modifier = Modifier.align(Alignment.End)
+        ) {
+            Text("Ask Advisor")
+        }
+
+        uiState.lastQueryAnswer?.let { answer ->
+            Spacer(Modifier.height(8.dp))
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant
+                )
+            ) {
+                Column(Modifier.padding(12.dp)) {
+                    Text("Advisor answer:", fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(4.dp))
+                    Text(answer)
+                    Spacer(Modifier.height(4.dp))
+                    TextButton(onClick = { viewModel.clearQueryAnswer() }) {
+                        Text("Clear")
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+
+        // Loading / error states
+        if (uiState.isLoading) {
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator()
+            }
+        } else if (uiState.error != null) {
+            Text(
+                text = uiState.error ?: "",
+                color = MaterialTheme.colorScheme.error
+            )
+        }
+
+        Spacer(Modifier.height(8.dp))
+
+        // Course list
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(filteredCourses) { course ->
-                MSUCourseCard(course, expandedCourse == course.courseCode) {
-                    expandedCourse = if (expandedCourse == course.courseCode) null else course.courseCode
+                MSUCourseCard(
+                    course = course,
+                    isExpanded = expandedCourse == course.courseCode
+                ) {
+                    expandedCourse =
+                        if (expandedCourse == course.courseCode) null else course.courseCode
+                }
+            }
+        }
+    }
+}@Composable
+fun CurriculumContent(
+    modifier: Modifier = Modifier,
+    onLaunchBrowser: (String) -> Unit
+) {
+    val viewModel: CoursesViewModel = viewModel()
+    val uiState by viewModel.uiState.collectAsState()
+
+    var selectedCategory by remember { mutableStateOf("All") }
+    var searchQuery by remember { mutableStateOf("") }
+    var expandedCourse by remember { mutableStateOf<String?>(null) }
+    var questionText by remember { mutableStateOf("") }
+
+    val categories = listOf("All", "Math", "Core CS", "Advanced", "Electives", "Capstone")
+
+    // Load all courses on first composition
+    LaunchedEffect(Unit) {
+        viewModel.loadCourses()
+    }
+
+    val filteredCourses = uiState.courses.filter { course ->
+        val matchesCategory = selectedCategory == "All" || course.category == selectedCategory
+        val matchesSearch = searchQuery.isEmpty() ||
+                course.courseCode.contains(searchQuery, ignoreCase = true) ||
+                course.courseName.contains(searchQuery, ignoreCase = true)
+        matchesCategory && matchesSearch
+    }
+
+    Column(modifier = modifier.fillMaxSize().padding(16.dp)) {
+        // Search field
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = { new ->
+                searchQuery = new
+                // you can also call viewModel.searchCourses(new, if you prefer backend search)
+            },
+            label = { Text("Search courses...") },
+            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Spacer(Modifier.height(12.dp))
+
+        // Category chips
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(categories) { category ->
+                FilterChip(
+                    onClick = {
+                        selectedCategory = category
+                        // optional: reload / filter from backend by category
+                        viewModel.loadCourses(
+                            category = if (category == "All") null else category
+                        )
+                    },
+                    label = { Text(category) },
+                    selected = selectedCategory == category,
+                    leadingIcon = if (selectedCategory == category) {
+                        { Icon(Icons.Filled.Check, contentDescription = null) }
+                    } else null
+                )
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+
+        // Degreeworks Button
+        Button(
+            onClick = { onLaunchBrowser("https://morgan.edu/gateway") },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Icon(Icons.Filled.Public, contentDescription = null)
+            Spacer(Modifier.width(8.dp))
+            Text("Access Degreeworks Gateway")
+        }
+
+        Spacer(Modifier.height(16.dp))
+
+        // Optional: question to backend /courses/query
+        OutlinedTextField(
+            value = questionText,
+            onValueChange = { questionText = it },
+            label = { Text("Ask about a course (e.g., prerequisites)") },
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Spacer(Modifier.height(8.dp))
+
+        Button(
+            onClick = {
+                if (questionText.isNotBlank()) {
+                    viewModel.askCourseQuestion(questionText)
+                }
+            },
+            modifier = Modifier.align(Alignment.End)
+        ) {
+            Text("Ask Advisor")
+        }
+
+        uiState.lastQueryAnswer?.let { answer ->
+            Spacer(Modifier.height(8.dp))
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant
+                )
+            ) {
+                Column(Modifier.padding(12.dp)) {
+                    Text("Advisor answer:", fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(4.dp))
+                    Text(answer)
+                    Spacer(Modifier.height(4.dp))
+                    TextButton(onClick = { viewModel.clearQueryAnswer() }) {
+                        Text("Clear")
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+
+        // Loading / error states
+        if (uiState.isLoading) {
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator()
+            }
+        } else if (uiState.error != null) {
+            Text(
+                text = uiState.error ?: "",
+                color = MaterialTheme.colorScheme.error
+            )
+        }
+
+        Spacer(Modifier.height(8.dp))
+
+        // Course list
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(filteredCourses) { course ->
+                MSUCourseCard(
+                    course = course,
+                    isExpanded = expandedCourse == course.courseCode
+                ) {
+                    expandedCourse =
+                        if (expandedCourse == course.courseCode) null else course.courseCode
                 }
             }
         }
@@ -144,6 +369,13 @@ fun MSUCourseCard(course: MSUCourse, isExpanded: Boolean, onToggleExpand: () -> 
 // --------------------------------------
 // Profile Screen and Utilities
 // --------------------------------------
+
+data class SettingItem(
+    val title: String,
+    val icon: ImageVector,
+    val action: () -> Unit
+)
+
 
 @Composable
 fun ProfileContent(modifier: Modifier = Modifier, onLogout: () -> Unit = {}) {
@@ -180,16 +412,25 @@ fun ProfileContent(modifier: Modifier = Modifier, onLogout: () -> Unit = {}) {
         Spacer(Modifier.height(12.dp))
 
         val settings = listOf(
-            Triple("Edit Profile", Icons.Filled.Edit) { showEditDialog = true },
-            Triple("Export Chats", Icons.Filled.FileDownload) { scope.launch { exportChatData(firestore) } },
-            Triple("Clear All Chats", Icons.Filled.DeleteSweep) { scope.launch { clearAllChats(firestore) } },
-            Triple("Delete Account", Icons.Filled.DeleteForever) { showDeleteDialog = true },
-            Triple("Sign Out", Icons.Filled.ExitToApp) { showLogoutDialog = true }
+            SettingItem("Edit Profile", Icons.Filled.Edit) { showEditDialog = true },
+            SettingItem("Export Chats", Icons.Filled.FileDownload) {
+                scope.launch { exportChatData(firestore) }
+            },
+            SettingItem("Clear All Chats", Icons.Filled.DeleteSweep) {
+                scope.launch { clearAllChats(firestore) }
+            },
+            SettingItem("Delete Account", Icons.Filled.DeleteForever) { showDeleteDialog = true },
+            SettingItem("Sign Out", Icons.Filled.ExitToApp) { showLogoutDialog = true }
         )
 
+
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(settings) { (title, icon, action) ->
-                SettingsCard(title = title, icon = icon, onClick = action)
+            items(settings) { item ->
+                SettingsCard(
+                    title = item.title,
+                    icon = item.icon,
+                    onClick = item.action
+                )
             }
         }
     }
@@ -256,7 +497,12 @@ fun EditProfileDialog(
         },
         confirmButton = {
             TextButton(onClick = {
-                onSave(UserProfile(fullName = name, email = userProfile?.email ?: "", profileImageUrl = userProfile?.profileImageUrl ?: ""))
+                onSave(UserProfile(
+                    fullName = name,
+                    email = userProfile?.email ?: "",
+                    profileImageUrl = userProfile?.profileImageUrl ?: "",
+                    uid = FirebaseAuth.getInstance().currentUser?.uid ?: ""
+                ))
             }) { Text("Save") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
@@ -266,7 +512,7 @@ fun EditProfileDialog(
 @Composable
 fun SettingsCard(
     title: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     onClick: () -> Unit
 ) {
     Card(
